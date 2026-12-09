@@ -1,0 +1,45 @@
+{
+  "entities": {
+    "CopyOverrideBundle": {
+      "title": "CopyOverrideBundle",
+      "description": "Published sparse prose and dialogue overrides merged onto the compiled English baseline dictionary.",
+      "type": "object",
+      "properties": {
+        "overrides": {
+          "type": "object",
+          "description": "Nested sparse map of section and string keys matching the localized copy schema."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the authorized studio writer."
+        },
+        "editorTag": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Non-PII editorial role tag."
+        },
+        "revision": {
+          "type": "number",
+          "description": "Monotonically incrementing integer revision counter."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the publish operation."
+        }
+      },
+      "required": ["overrides", "updatedByUid", "editorTag", "revision", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/cms/{docId}": {
+      "schema": {
+        "$ref": "#/entities/CopyOverrideBundle"
+      },
+      "description": "Publicly readable published copy overrides writable exclusively by verified rmcowen@gmail.com."
+    }
+  }
+}

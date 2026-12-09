@@ -1,0 +1,78 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthorizedWriter() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'rmcowen@gmail.com';
+    }
+
+    // 3. Entity Validation Blueprint
+    function isValidCopyBundle(data) {
+      return data.keys().hasAll(['overrides', 'updatedByUid', 'editorTag', 'revision', 'updatedAt'])
+        && data.keys().hasOnly(['overrides', 'updatedByUid', 'editorTag', 'revision', 'updatedAt'])
+        && data.overrides is map
+        && data.overrides.size() <= 40
+        && data.updatedByUid is string
+        && data.updatedByUid.size() <= 128
+        && data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedByUid == request.auth.uid
+        && data.editorTag is string
+        && data.editorTag.size() >= 1
+        && data.editorTag.size() <= 32
+        && data.editorTag.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.revision is int
+        && data.revision >= 1
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // Startup connectivity check path (read-only single doc, zero write surface)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Published Copy Override Bundle
+    match /cms/{docId} {
+      allow get: if isValidId(docId) && docId == 'publishedCopy';
+      allow list: if false;
+      allow create: if isAuthorizedWriter()
+        && isValidId(docId)
+        && docId == 'publishedCopy'
+        && isValidCopyBundle(incoming());
+      allow update: if isAuthorizedWriter()
+        && isValidId(docId)
+        && docId == 'publishedCopy'
+        && isValidCopyBundle(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['overrides', 'updatedByUid', 'editorTag', 'revision', 'updatedAt'])
+        && incoming().revision == existing().revision + 1;
+      allow delete: if isAuthorizedWriter()
+        && isValidId(docId)
+        && docId == 'publishedCopy';
+    }
+  }
+}

@@ -1,0 +1,614 @@
+﻿Joshua Tree RV Homestead Survival: Engineering Specification & Architecture Plan
+Browser Proof-of-Concept with Headless Godot-Ready Engine Core
+1. Project Overview & Architecture Goals
+This technical specification outlines the design and implementation of a survival and resource-management proof-of-concept (PoC) set in the High Desert biome of Joshua Tree. Delivered as a self-contained index.html application, the software executes directly in modern web browsers without external build pipelines, runtime bundlers, or third-party package dependencies.
+Decoupled Simulation Architecture
+To facilitate future porting to Godot 4.x (GDScript or C#), the codebase enforces an absolute boundary between deterministic simulation logic and browser presentation layers.
+
+
+* Pure Headless Engine (SimCore): Encapsulates all state containers, balance parameters, physical calculation models, and time progression. It operates entirely without references to the browser Document Object Model (DOM), Window APIs, or HTML5 Canvas contexts.
+* Discrete Tick Model: Time advances via deterministic discrete minute intervals (tick(dt)). State mutation occurs synchronously through well-defined API methods.
+* Godot Bridge Readiness: The state tree consists solely of serializable primitive data objects, dictionaries, and arrays. Porting to Godot requires only remapping the discrete tick to _physics_process(delta) and binding GDScript signals to the UI/rendering nodes.
+* Dual Viewports:
+   * 2D Homestead Viewport: Lightweight HTML5 Canvas executing an immediate-mode 2D top-down renderer representing physical placement, equipment status, and environmental shaders.
+   * Homestead Field Tablet UX: An HTML/CSS ruggedized digital tablet interface overlaying the canvas, handling high-density system diagnostics, load toggles, catalog purchasing, and seasonal logs.
+
+
++-----------------------------------------------------------------------+
+
+
+|                             index.html                                |
+|                                                                       |
+|  +-----------------------------------------------------------------+  |
+|  |                 HEADLESS ENGINE CORE (SimCore)                  |  |
+|  |  * Tick Engine (Minute/Hour/Day)   * Weather & Insolation Math  |  |
+|  |  * Electrical Math (W vs Wh)       * Hydrology & Blackwater     |  |
+|  |  * Biological Metabolic Loop       * Static Tables (JSON/Dict)  |  |
+|  +---------------------------------+-------------------------------+  |
+|                                    | State Snapshot (Read-Only)       |
+|                                    v                                  |
+|  +---------------------------------+-------------------------------+  |
+|  |                    PRESENTATION / VIEW LAYER                    |  |
+|  |  +-----------------------------+ +---------------------------+  |  |
+|  |  | 2D Canvas Renderer          | | Homestead Field Tablet UX |  |  |
+|  |  | - 2D Top-Down Viewport      | | - CSS Grid Rugged Overlay |  |  |
+|  |  | - Diurnal Light Gradient    | | - Realtime Telemetry/Tabs |  |  |
+|  |  | - Sprite & Particle States  | | - QA Debug Control Drawer |  |  |
+|  |  +-----------------------------+ +---------------------------+  |  |
+|  +-----------------------------------------------------------------+  |
++-----------------------------------------------------------------------+
+Playable Slice Parameters
+* Target Scope: 14-day survival vertical slice, architected to scale without structural changes to a full 112-day seasonal year (four 28-day quarters: Spring, Summer, Fall, Winter).
+* Starting Baseline: The player arrives in Joshua Tree with a depreciated 1998 class-C RV (salvage integrity), a starting capital reserve of $1,250, basic dry-camping gear, and a choice of homestead plot tiers:
+   * Tier A (Near Town): High proximity to Morongo Basin amenities (low fuel/transit penalties), elevated land lease costs, negligible risk of isolation.
+   * Tier B (Deep Mojave): Off-grid desert boundary, zero lease friction, amplified dust accumulation, severe transit distance requiring calculated vehicle maintenance.
+2. Core Simulation Systems & Realistic Tradeoffs
+2.1 Time, Solar Insolation & Weather Engine
+* Clock Intervals: 1 tick = 1 in-game minute. Default rate is 1 tick/second (1x), with developer/player acceleration toggles at 2x (30 ticks/sec), 4x (60 ticks/sec), and 0x (Pause).
+* Diurnal Solar Geometry: Clear-sky solar insolation follows an inverted parabolic curve bounded between dynamic sunrise and sunset times:
+
+
+$$I_{base}(t) = I_{max} \cdot \max\left(0, \sin\left(\pi \frac{t - t_{rise}}{t_{set} - t_{rise}}\right)\right)$$
+
+
+* Thermal Derating: Monocrystalline photovoltaic panels lose nominal output at high ambient temperatures. For ambient temperatures exceeding 77°F (25°C), solar output drops by 0.4% per degree Fahrenheit:
+
+
+$$\eta_{thermal} = 1.0 - \max(0, T_{ambient} - 77) \cdot 0.004$$
+
+
+* Environmental Soiling: Ground-level wind and ambient dust steadily decrease panel efficiency by 0.08% per game hour, spiking to a permanent 15% to 35% reduction following localized dust storm events until manually cleaned via water and wiper consumables.
+* Wind Regimes: Wind speed (mph) is simulated via base ambient curves superimposed with Perlin-style noise to govern micro-wind turbine output, sand drift accumulation, and evaporative cooling performance.
+2.2 Electrical Power Architecture (Continuous vs. Surge Literacy)
+The homestead power infrastructure separates battery capacity (energy, measured in Watt-hours) from instantaneous demand and generator output (power, measured in Watts).
+
+
+   [ Solar Panels ]  [ Wind Turbine ]
+          |                 |
+          +--------+--------+
+                   |
+                   v
+         [ Charge Controller ]
+                   |
+                   v
+        [ LiFePO4 Battery Bank ] <---+
+                   |                 |
+          +--------+--------+        | (Surge / Continuous Load)
+          |                 |        |
+          v                 v        |
+     [ 12V DC Bus ]   [ Pure Sine Inverter ]
+     - Water Pump     - AC Compressor
+     - LED Lighting   - Starlink Terminal
+     - 12V Fridge     - Power Tools / Appliances
+
+* Instantaneous Power Balance:
+
+
+$$P_{net}(t) = \left(P_{solar}(t) \cdot \eta_{dust} \cdot \eta_{thermal} + P_{wind}(t)\right) - \left(P_{DC_load}(t) + \frac{P_{AC_load}(t)}{\eta_{inverter}}\right)$$
+
+
+* Inverter Trip Logic: If active continuous AC draw exceeds the inverter rating ($P_{AC_load} > P_{inv_max}$), or if starting an inductive load (e.g., portable AC unit, deep well pump) causes an instantaneous surge draw exceeding $P_{inv_surge}$, the inverter breaker trips instantly. This drops the homestead to zero AC power until manually reset on the hardware terminal.
+* Battery Chemistry Degradation: System state tracks LiFePO4 storage. Discharging below 10% Depth of Discharge (DoD) yields zero output via Battery Management System (BMS) cut-off. Repeated low-voltage cycles incur gradual max-capacity degradation.
+2.3 Hydrology, Greywater, & Sanitation Tiers
+* Supply & Consumption Math: Basal metabolic requirements enforce 0.8 gallons/day per person for hydration, scaling past 1.8 gallons/day during high-heat exposure ($T > 95^\circ\text{F}$).
+* Water Sourcing Progression:
+   * Tier 1 (Town Hauling): Requires a functional vehicle, fuel expenditure, and transit time. Cost: $0.05/gal at public town refill points.
+   * Tier 2 (Truck Delivery): Commercial 250-gallon transfer delivered directly to on-site IBC totes. Eliminates vehicle wear and travel time, but requires capital outlay ($160/drop).
+   * Tier 3 (Endgame Groundwater Well): Bypasses logistics entirely, but requires high upfront capital ($38,000) and substantial energy to run an 800W deep-well submersible pump.
+* Water Recycling & Agricultural Reuse: Domestic sink and hygiene drainage produce greywater (75% yield). Untreated greywater can be routed directly through passive bio-filters to irrigate shaded wicking garden beds.
+* Sanitation: Blackwater is isolated. RV black tanks require periodic dumping in town or management through an on-site dual-chamber composting toilet. Composting toilets eliminate blackwater tank failures, require no water, and produce garden-safe organic matter over a 56-day cycle.
+2.4 Biological & Psychological Mechanics (Body vs. Mind)
+The human system balances physical health and neurological morale, establishing operational tradeoffs between off-grid efficiency and psychological endurance.
+
+
++-------------------------------------------------------------------------+
+|                        METABOLIC ENGINE (Body)                          |
+|  Calories (kcal)   Hydration (gal)   Hygiene (%)   Rest/Fatigue (hrs)   |
++------------------------------------+------------------------------------+
+                                     |
+                                     v
++-------------------------------------------------------------------------+
+|                        NEUROLOGICAL ENGINE (Mind)                       |
+|   Morale Gauge (0-100%)       * Cabin Fever Meter       * Stress Index  |
++------------------------------------+------------------------------------+
+                                     |
+               +---------------------+---------------------+
+               |                                           |
+               v                                           v
+    [ High-Wattage Leisure ]                    [ Zero-Watt Leisure ]
+    - Starlink Web/Streaming (75W)              - Acoustic Guitar (0W)
+    - RV Flat-Screen TV (120W)                  - Paperback Literature (0W)
+    - High-velocity Morale Recovery             - Analog Stargazing / Sketch (0W)
+    - Vulnerable to Inverter Trip               - Slower Gain; Deep Resilience
+
+* Physical Depletion:
+   * Dehydration: Severe Morale penalty, followed by accelerated exhaustion and physical collapse.
+   * Heat Stress: Induced when interior RV temperature exceeds 92°F without active evaporative cooling or AC. Reduces task completion speed by 50%.
+   * Poor Hygiene: Accelerates infection risk and inflicts a persistent -15% Morale debuff.
+* Morale & Cabin Fever Mechanics: Prolonged confinement to the interior RV during dust storms or heatwaves accrues Cabin Fever, which caps maximum energy.
+* The Leisure Tradeoff:
+   * High-Wattage Leisure: Rapidly restores morale, but consumes precious battery capacity and risks tripping the inverter during hot evening hours.
+   * Zero-Watt Leisure: Restores morale at a moderate, steady rate with zero electrical draw. Over repeated sessions, zero-watt leisure builds the Resilient trait, which reduces baseline Morale decay rates by 25%.
+2.5 Homestead Economics & Local Co-Op
+* Pantry Economics:
+   * Gas Station / Convenience Rations: Cost-inefficient, calorically dense, negative hygiene impact, zero preparation requirements.
+   * Co-Op Bulk Dry Goods (Legumes, Grains): Cost-effective, positive health buffs, but requires potable water and thermal energy (propane burner/induction plate) to prepare.
+   * Shaded Wicking Beds: Produces fresh greens and desert vegetables, lowering baseline food expenditure and providing a steady +10 Morale nutrition bonus.
+* Co-Op Notice Board: Rotates every 3 days. Offers gig-economy opportunities (remote writing via Starlink, hardware repair, local trail clearing), community tool rentals, and discounted bulk commodity trades.
+
+
+________________
+
+
+3. Starter Data Tables (BALANCE, SEASONS, ITEMS)
+The headless engine references static, declarative balance tables. These production-ready structures contain balanced values grounded in off-grid hardware specifications:
+
+
+// ============================================================================
+// SIMULATION DATA TABLES: BALANCE, SEASONS, ITEMS
+// ============================================================================
+
+
+export const BALANCE = {
+  time: {
+    minutesPerTick: 1,
+    ticksPerSecondDefault: 1,
+    hoursPerDay: 24,
+    daysPerSeason: 28,
+    seasonsPerYear: 4
+  },
+  player: {
+    maxHydrationGal: 2.0,
+    hydrationDrainPerMinuteBase: 0.0006, // ~0.86 gal/day at normal temp
+    heatHydrationMultiplier: 2.25,
+    maxCaloriesKcal: 3000,
+    calorieDrainPerMinuteBase: 1.38,     // ~2000 kcal/day basal
+    maxHygiene: 100,
+    hygieneDrainPerMinute: 0.035,        // drops to 0 over ~48 hours
+    maxMorale: 100,
+    moraleBaseDrainPerMinute: 0.015,
+    maxRestHours: 16.0,
+    restDrainPerMinute: 0.011            // requires ~8h sleep per 24h
+  },
+  homestead: {
+    rvBaseIntegrity: 100,
+    rvIntegrityDegradePerDay: 0.45,
+    dustAccumulationPerHourBase: 0.08,   // % efficiency lost per hour
+    dustPerStormEvent: 25.0,             // instant % loss
+    greywaterRecoveryRatio: 0.75         // 75% of spent sink/shower water
+  },
+  inverter: {
+    surgeMaxDurationSeconds: 5,
+    efficiencyLossPercentage: 10.0       // 90% power conversion efficiency
+  }
+};
+
+
+export const SEASONS = {
+  SPRING: {
+    id: "SPRING",
+    name: "Spring (The High Winds)",
+    quarter: 1,
+    tempCurveFahrenheit: { min: 46, max: 78 },
+    solarWindowHours: { sunrise: 6.2, sunset: 18.8 },
+    peakInsolationWpm2: 880,
+    ambientWindSpeedMph: 16.5,
+    weatherProbabilities: { CLEAR: 0.65, WIND_DUST: 0.28, MONSOON_RAIN: 0.07 },
+    ambientDustSeverity: 1.4
+  },
+  SUMMER: {
+    id: "SUMMER",
+    name: "Summer (The Scorched Earth)",
+    quarter: 2,
+    tempCurveFahrenheit: { min: 74, max: 108 },
+    solarWindowHours: { sunrise: 5.5, sunset: 20.0 },
+    peakInsolationWpm2: 1050,
+    ambientWindSpeedMph: 7.2,
+    weatherProbabilities: { CLEAR: 0.78, WIND_DUST: 0.12, MONSOON_RAIN: 0.10 },
+    ambientDustSeverity: 0.8
+  },
+  FALL: {
+    id: "FALL",
+    name: "Fall (The Golden Sun)",
+    quarter: 3,
+    tempCurveFahrenheit: { min: 52, max: 82 },
+    solarWindowHours: { sunrise: 6.5, sunset: 18.2 },
+    peakInsolationWpm2: 920,
+    ambientWindSpeedMph: 9.8,
+    weatherProbabilities: { CLEAR: 0.82, WIND_DUST: 0.14, MONSOON_RAIN: 0.04 },
+    ambientDustSeverity: 1.0
+  },
+  WINTER: {
+    id: "WINTER",
+    name: "Winter (The Freezing Nights)",
+    quarter: 4,
+    tempCurveFahrenheit: { min: 28, max: 58 },
+    solarWindowHours: { sunrise: 7.1, sunset: 16.9 },
+    peakInsolationWpm2: 680,
+    ambientWindSpeedMph: 12.0,
+    weatherProbabilities: { CLEAR: 0.70, WIND_DUST: 0.18, COLD_RAIN: 0.12 },
+    ambientDustSeverity: 0.6
+  }
+};
+
+
+export const ITEMS = {
+  // --- ELECTRICAL & POWER HARDWARE ---
+  SOLAR_200W_ROOFTOP: {
+    id: "SOLAR_200W_ROOFTOP",
+    name: "200W Rigid Mono Solar Panel",
+    category: "POWER_GENERATION",
+    costUsd: 250,
+    nominalWatts: 200,
+    isSurgeCapable: false,
+    weightLbs: 26,
+    degradeRatePerYear: 0.01
+  },
+  SOLAR_400W_GROUND: {
+    id: "SOLAR_400W_GROUND",
+    name: "400W Bifacial Ground Array",
+    category: "POWER_GENERATION",
+    costUsd: 480,
+    nominalWatts: 400,
+    isSurgeCapable: false,
+    weightLbs: 52,
+    degradeRatePerYear: 0.008
+  },
+  WIND_400W_TURBINE: {
+    id: "WIND_400W_TURBINE",
+    name: "400W High-Desert Wind Turbine",
+    category: "POWER_GENERATION",
+    costUsd: 420,
+    cutInSpeedMph: 6.0,
+    ratedSpeedMph: 24.0,
+    nominalWatts: 400
+  },
+  BATT_LIFEPO4_1280WH: {
+    id: "BATT_LIFEPO4_1280WH",
+    name: "1,280Wh LiFePO4 Battery Pack",
+    category: "STORAGE",
+    costUsd: 450,
+    nominalCapacityWh: 1280,
+    usableDoDRatio: 0.90, // 90% Depth of Discharge
+    continuousDischargeLimitA: 100
+  },
+  INVERTER_2000W: {
+    id: "INVERTER_2000W",
+    name: "2,000W Pure Sine Wave Inverter",
+    category: "ELECTRICAL",
+    costUsd: 320,
+    continuousWatts: 2000,
+    surgeWatts: 4000,
+    idleConsumptionW: 15
+  },
+
+
+  // --- APPLIANCES & CONTINUOUS/INTERMITTENT LOADS ---
+  FRIDGE_12V_COMPRESSOR: {
+    id: "FRIDGE_12V_COMPRESSOR",
+    name: "12V RV Compressor Refrigerator",
+    category: "APPLIANCE",
+    costUsd: 580,
+    continuousWatts: 45,
+    surgeWatts: 65,
+    isDcNative: true,
+    activeDutyCycle: 0.40 // Runs 40% of the hour
+  },
+  LED_LIGHT_CIRCUIT: {
+    id: "LED_LIGHT_CIRCUIT",
+    name: "Low-Voltage LED Strip Network",
+    category: "APPLIANCE",
+    costUsd: 45,
+    continuousWatts: 10,
+    surgeWatts: 10,
+    isDcNative: true
+  },
+  STARLINK_TERMINAL: {
+    id: "STARLINK_TERMINAL",
+    name: "Satellite Comms & Internet Dish",
+    category: "APPLIANCE",
+    costUsd: 599,
+    continuousWatts: 75,
+    surgeWatts: 110,
+    isDcNative: false,
+    moralePerHourGain: 12
+  },
+  EVAP_SWAMP_COOLER: {
+    id: "EVAP_SWAMP_COOLER",
+    name: "12V High-Desert Evaporative Cooler",
+    category: "APPLIANCE",
+    costUsd: 190,
+    continuousWatts: 85,
+    surgeWatts: 100,
+    waterConsumptionGalPerHour: 0.75,
+    coolingDeltaFahrenheitMax: 18 // Highly effective in low humidity
+  },
+  PORTABLE_AC_UNIT: {
+    id: "PORTABLE_AC_UNIT",
+    name: "8,000 BTU Inverter AC Unit",
+    category: "APPLIANCE",
+    costUsd: 420,
+    continuousWatts: 950,
+    surgeWatts: 1100,
+    coolingDeltaFahrenheitMax: 30
+  },
+
+
+  // --- WATER STORAGE & INFRASTRUCTURE ---
+  RV_FRESH_TANK: {
+    id: "RV_FRESH_TANK",
+    name: "50-Gallon RV Onboard Fresh Tank",
+    category: "WATER_STORAGE",
+    costUsd: 0, // Starter equipment
+    capacityGallons: 50
+  },
+  IBC_TOTE_275GAL: {
+    id: "IBC_TOTE_275GAL",
+    name: "275-Gallon Reconditioned IBC Tote",
+    category: "WATER_STORAGE",
+    costUsd: 180,
+    capacityGallons: 275
+  },
+  RAIN_GUTTER_KIT: {
+    id: "RAIN_GUTTER_KIT",
+    name: "RV Awning Rain Catchment Kit",
+    category: "WATER_INFRA",
+    costUsd: 220,
+    collectionEfficiency: 0.85
+  },
+  GREYWATER_FILTER: {
+    id: "GREYWATER_FILTER",
+    name: "Sand/Biochar Greywater Filter",
+    category: "WATER_INFRA",
+    costUsd: 150,
+    dailyFlowCapGal: 40
+  },
+  TOWN_WATER_FILL: {
+    id: "TOWN_WATER_FILL",
+    name: "Town Bulk Municipal Water (50 Gal)",
+    category: "LOGISTICS",
+    costUsd: 15,
+    volumeGallons: 50,
+    fuelCostGal: 2.5,
+    vehicleWearIntegrityCost: 4
+  },
+  WATER_TRUCK_DELIVERY: {
+    id: "WATER_TRUCK_DELIVERY",
+    name: "Commercial Water Delivery (250 Gal)",
+    category: "LOGISTICS",
+    costUsd: 160,
+    volumeGallons: 250,
+    fuelCostGal: 0,
+    vehicleWearIntegrityCost: 0
+  },
+  DEEP_AQUIFER_WELL: {
+    id: "DEEP_AQUIFER_WELL",
+    name: "450ft Drilled Well + Submersible Pump",
+    category: "LOGISTICS_ENDGAME",
+    costUsd: 38000,
+    continuousWatts: 800,
+    surgeWatts: 2400,
+    unlimitedSupply: true
+  },
+
+
+  // --- FOOD & ZERO-WATT LEISURE ---
+  GAS_STATION_BURRITO: {
+    id: "GAS_STATION_BURRITO",
+    name: "Gas Station Frozen Bean Burrito",
+    category: "FOOD",
+    costUsd: 12,
+    calorieYieldKcal: 650,
+    moraleBoost: 8,
+    hygienePenalty: 5,
+    prepTimeMinutes: 2
+  },
+  COOP_BEANS_AND_RICE: {
+    id: "COOP_BEANS_AND_RICE",
+    name: "Bulk Organic Pinto Beans & Brown Rice",
+    category: "FOOD",
+    costUsd: 25,
+    servingsCount: 10,
+    calorieYieldKcal: 450,
+    waterRequiredGalPerServing: 0.2,
+    stoveTimeMinutesPerServing: 25,
+    moraleBoost: 4
+  },
+  PAPERBACK_NOVEL: {
+    id: "PAPERBACK_NOVEL",
+    name: "Paperback Western Fiction",
+    category: "LEISURE_ANALOG",
+    costUsd: 10,
+    wattageConsumption: 0,
+    durationHours: 2.0,
+    moraleYieldTotal: 18,
+    resilienceProgressIncrement: 0.15
+  },
+  ACOUSTIC_GUITAR: {
+    id: "ACOUSTIC_GUITAR",
+    name: "Used Dreadnought Acoustic Guitar",
+    category: "LEISURE_ANALOG",
+    costUsd: 120,
+    wattageConsumption: 0,
+    durationHours: 1.5,
+    moraleYieldTotal: 22,
+    resilienceProgressIncrement: 0.25
+  },
+  TV_MEDIA_SETUP: {
+    id: "TV_MEDIA_SETUP",
+    name: "32-Inch LCD TV & Media Player",
+    category: "LEISURE_ELECTRIC",
+    costUsd: 200,
+    wattageConsumption: 120,
+    durationHours: 1.0,
+    moraleYieldTotal: 20,
+    resilienceProgressIncrement: 0.0
+  }
+};
+
+________________
+
+
+4. 2D Top-Down Canvas & Homestead Field Tablet UX
+The interface balances real-time environmental context with dense, diagnostic telemetry.
+
+
++-------------------------------------------------------------------------------+
+| TOP TELEMETRY BAR: D12-Summer | 14:32 | $482 | 82% (1,050Wh) | 38/50 Gal | 74% M  |
++-------------------------------------------------------------------------------+
+|                                                    |                          |
+|                                                    |   HOMESTEAD FIELD        |
+|                                                    |   TABLET OVERLAY         |
+|               2D CANVAS VIEWPORT                   |                          |
+|                                                    |   [POWER/H2O] [BODY/MIND]|
+|   [ Ground Solar Array ]       [ Wind Gen ]        |   [MARKET]    [LOGS]     |
+|         (Soiled: 22%)             (Active)         |                          |
+|                                                    |   -- Net Power Flow --   |
+|                                                    |   Input:   +310 W        |
+|                                                    |   Output:  -215 W        |
+|              +--------------+                      |   Delta:   + 95 W        |
+|              |   1998 RV    |                      |                          |
+|              |  [====##===] |     [ Garden ]       |   -- Tank Levels --      |
+|              +--------------+     (Moisture: 42%)  |   Fresh: 38 gal (76%)    |
+|                                                    |   Grey:  12 gal          |
+|                                                    |   Black: 45% cap         |
+|                                                    |                          |
+|                                                    |   [Toggle Inverter]      |
+|                                                    |   [Clean Solar (-1g)]    |
++----------------------------------------------------+--------------------------+
+| QA DRAWER [~]: [+1h] [+1d] [Heatwave] [Refill H2O/Power] [+$1000] [Inspect JSON]
++-------------------------------------------------------------------------------+
+4.1 2D Top-Down HTML5 Canvas Specifications
+* Coordinate Space & Scale: The viewport operates on a fixed logical resolution of 960 × 640 pixels, scaled dynamically to screen dimensions while preserving aspect ratio.
+* Visual State Rendering:
+   * Solar Arrays: Renders visual dust accumulation via a high-alpha sand-colored stipple overlay when dust loss exceeds 15%.
+   * Garden Beds: Modulates pixel fill palette between rich brown (#5D4037) when moisture is optimal and dry cracked yellow (#D7CCC8) when dehydrated.
+   * Diurnal / Atmospheric Shader: Applies an ambient screen blending layer driven by solar time and local conditions:
+      * Noon: Neutral clear daylight (rgba(255, 255, 255, 0)).
+      * Golden Hour: Rich amber tint (rgba(251, 146, 60, 0.18)).
+      * Midnight: Deep indigo desert wash (rgba(15, 23, 42, 0.88)).
+      * Dust Storm: Low-visibility ochre fog (rgba(217, 119, 6, 0.55)).
+4.2 Homestead Field Tablet Overlay
+The Field Tablet (toggled via the Tab key or a persistent HUD button) is designed with an industrial, high-contrast, ruggedized CSS layout. It surfaces critical telemetry without obscuring the canvas completely.
+
+
+* Header / Status Bar:
+   * Timestamp (Season, Day 1–28, 24-hour clock).
+   * Current Cash Balance.
+   * Master Alarm Indicators (Battery Critical, High Temp, Tank Empty, Inverter Fault).
+* Tab 1: POWER / H2O:
+   * Real-time generation telemetry: Solar Array input (W) + Turbine input (W).
+   * Active load list with individual toggle switches: Fridge (45W), Starlink (75W), Swamp Cooler (85W), AC Unit (950W), LEDs (10W).
+   * Inverter Status: Total Draw vs. Continuous Max (e.g., 810W / 2000W). Clear indicator if tripped.
+   * Battery State of Charge (SOC) meter: Visual percentage gauge, remaining runtime calculation based on instantaneous draw.
+   * Hydrology Meters: Fresh Tank (gal), Greywater Retention Tank (gal), Blackwater holding capacity percentage.
+   * Maintenance quick-actions: "Clean Solar Panels" (consumes 1.0 gal potable water, resets dust to 0%).
+* Tab 2: BODY / MIND:
+   * Biological Vital Gauges: Hydration, Caloric Reserve, Hygiene Index, Physical Rest.
+   * Morale & Psychological Status: Primary Morale bar (0–100%), Cabin Fever risk level.
+   * Active Condition Badges: Well-Hydrated, Heat Exhaustion, Cabin Fever, Resilient Scholar.
+   * Actions: Rest (1h–8h slider), Sponge Bath (consumes 0.5 gal water, +25% Hygiene), Read Novel (consumes 2h, 0W, +18 Morale), Stargaze (consumes 1h, 0W, +10 Morale).
+* Tab 3: MARKET / GIGS:
+   * Town Trip Dispatcher: Calculates round-trip fuel cost and RV wear based on homestead plot tier.
+   * Hardware/Appliance Vendor: Purchase and immediately deploy items directly to the homestead grid (ground panels, batteries, totes).
+   * Food Logistics: Instant delivery orders (at a delivery fee) or town pickup scheduling for bulk food and water.
+   * Local Co-Op Notice Board: Lists 3 active rotating assignments (e.g., "Remote Data Engineering Gig: Requires Starlink powered for 4 consecutive hours. Reward: $185").
+* Tab 4: SEASON / LOG:
+   * 28-day calendar tracking seasonal progression and historical events.
+   * 3-Day Barometric Weather Forecast (Temperature minimum/maximum, wind speed, solar rating, storm warnings).
+   * Vehicle Status: Chassis Integrity, Fuel Level (gallons), Tire Condition.
+   * Chronological Homestead Event Log (e.g., [Day 4, 11:15] Dust Storm tripped Inverter. Panels soiled (-28%).).
+
+
+________________
+
+
+5. QA Debug Drawer & AI Studio Build Milestones
+5.1 QA / Developer Control Drawer
+Activated via the backtick key (`) or a floating screen toggle, this drawer enables deep evaluation of state logic and stress conditions without requiring natural time progression:
+
+
+* Time Warp: Fast-forward time increments (+1 Hour, +1 Day, +7 Days).
+* Weather Injection: Force environmental triggers instantly: FORCE_CLEAR, FORCE_DUST_STORM, FORCE_HEATWAVE_110F, FORCE_MONSOON.
+* Resource Fill/Drain: Instant buttons to top-off/drain batteries (0% vs. 100%), fresh water (0 gal vs. max), and grant immediate liquidity (+$1,000 cash).
+* Appliance Stress Test: One-click command to activate all appliances simultaneously, triggering maximum surge loads to verify inverter breaker trip logic.
+* Raw State Inspector: Live, searchable JSON tree view displaying the exact state of the SimCore model for validation.
+
+
+// Example implementation of QA simulation hooks within SimCore
+window.DEV_HOOKS = {
+  advanceTime: (minutes) => simCore.tick(minutes),
+  setWeather: (weatherType) => simCore.environment.forceWeather(weatherType),
+  mutatePower: (whDelta) => simCore.power.modifyStoredEnergy(whDelta),
+  mutateWater: (galDelta) => simCore.water.modifyFresh(galDelta),
+  grantCash: (amount) => { simCore.player.cash += amount; simCore.emitUpdate(); },
+  exportState: () => JSON.stringify(simCore.serialize(), null, 2)
+};
+5.2 Four-Milestone AI Studio Build Plan
+MILESTONE 1                      MILESTONE 2
++-----------------------+        +-----------------------+
+| Headless Engine Core  | -----> | 2D Canvas Viewport    |
+| - Pure JS State Tree  |        | - Desert Ground Tile  |
+| - Physics/Wattage Math|        | - Sprite Rendering    |
+| - QA Debug Drawer     |        | - Diurnal Day/Night   |
++-----------------------+        +-----------------------+
+                                             |
+                                             v
+MILESTONE 4                      MILESTONE 3
++-----------------------+        +-----------------------+
+| Town Runs & Lifecycle | <----- | Homestead Tablet UX   |
+| - Travel Fuel/Wear    |        | - 4 Interactive Tabs  |
+| - Co-Op Notice System |        | - Toggle Appliances   |
+| - Save/Export State   |        | - Action Executions   |
++-----------------------+        +-----------------------+
+Milestone 1: Headless Simulation Engine & Time/Balance Infrastructure
+* Objective: Build and validate the zero-DOM business logic core and dynamic data structures.
+* Deliverables:
+   * Declarative state container containing player metrics, electrical bus, hydrology tanks, and environmental variables.
+   * Tick loop calculating solar angle, panel thermal derating, active watt draw, battery Wh balance, and basal metabolism.
+   * QA Debug Drawer interface to step through ticks, trigger extreme values, and inspect pure JSON output.
+* Exit Criteria: Headless simulation accurately calculates battery drain and trips the inverter under excessive load during time-warp testing.
+Milestone 2: 2D Canvas Homestead Viewport & Dynamic Environment
+* Objective: Implement top-down canvas rendering decoupled from simulation ticks.
+* Deliverables:
+   * Canvas rendering loop visualizing the homestead plot, RV sprite, ground array positions, and garden beds.
+   * Atmospheric lighting system applying ambient canvas filters driven by simulation solar position and weather state.
+   * Interactive hotspot targeting allowing clicking on objects (e.g., clicking on dusty panels triggers cleaning logic).
+* Exit Criteria: Visual assets reflect simulation data changes smoothly at 60 FPS without leaking browser memory.
+Milestone 3: Field Tablet UI & Electrical Load Balancing
+* Objective: Construct the responsive ruggedized HTML5/CSS overlay tablet interface.
+* Deliverables:
+   * CSS Grid-based tablet interface featuring high-contrast off-grid styling and non-blocking screen usage.
+   * Functional tabs for POWER / H2O, BODY / MIND, MARKET, and SEASON / LOG.
+   * Live load-switching controls that allow toggling appliances and visually observing continuous watt draws and battery runtime estimates in real time.
+* Exit Criteria: Toggling high-draw loads (AC unit) properly reflects on battery discharge rates and trips the inverter when limits are exceeded.
+Milestone 4: Logistics, Seasonal Events & Serialization Bridge
+* Objective: Finalize the complete 14-day loop, polish ecosystem mechanics, and implement Godot-compatible state export.
+* Deliverables:
+   * Town travel system calculating logistics costs (fuel, time, vehicle wear) vs. remote delivery fees.
+   * Co-Op gig assignment generator that rotates assignments based on elapsed simulation days.
+   * Seasonal progression logic (scaling from 14-day slice to full 112-day 4-season year).
+   * Complete localStorage persistence and a JSON export/import tool that matches Godot dictionary layouts for seamless porting.
+* Exit Criteria: A player can play through a full 14-day survival loop, balance power and hydration through unexpected weather events, and successfully export their save file.
+
+
+________________
+
+
+6. Architectural Portability: Browser PoC to Godot Engine
+To guarantee zero technical friction when moving from this single-file HTML5 proof-of-concept to a full Godot 4.x project, systems map directly across runtime layers:
+
+
++------------------------------------+------------------------------------+
+| JavaScript PoC (index.html)        | Godot 4.x Destination              |
++------------------------------------+------------------------------------+
+| SimCore (Headless JS Class)        | SimCore.gd (RefCounted or Node)    |
+| simCore.tick(1)                    | func _physics_process(delta)       |
+| BALANCE, SEASONS, ITEMS (JSON/Obj) | Resource scripts (*.tres) or JSON  |
+| 2D HTML5 Canvas Context            | Node2D / TileMap / CanvasItem      |
+| Field Tablet UI (HTML/CSS Grid)    | Control Nodes (VBox, HBox, Margin) |
+| Audio synthesis (Web Audio API)    | AudioStreamPlayer (SFX buses)      |
+| localStorage (JSON Stringify)      | FileAccess (.json / ConfigFile)    |
++------------------------------------+------------------------------------+
+
+All calculation modules within SimCore avoid browser-exclusive globals (window, document, navigator), operating solely on clean numeric inputs and returning plain JavaScript dictionaries. This preserves deterministic behavior across platforms and provides a reliable reference model for subsequent development phases.

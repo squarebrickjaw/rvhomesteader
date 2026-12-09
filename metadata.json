@@ -1,0 +1,6 @@
+{
+  "name": "Joshua Tree RV Homestead",
+  "description": "A cozy Solarpunk off-grid survival and resource-management simulation set in the Joshua Tree desert, powered by a deterministic Godot-ready engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
